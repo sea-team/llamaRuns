@@ -340,6 +340,21 @@ func (a *App) Routes() http.Handler {
 		_ = a.cfg.SetLastRun(g.Key, pl.last)
 		writeJSON(w, map[string]any{"ok": true, "terminal": term})
 	}))
+	mux.HandleFunc("GET /api/groups/{id}/arch", a.withGroup(func(w http.ResponseWriter, r *http.Request, g Group) {
+		// 模型结构（用于前端按参数实时估算 KV 缓存占用）
+		model := g.Variants[0]
+		for _, v := range g.Variants {
+			if v.Path == r.URL.Query().Get("variant") {
+				model = v
+			}
+		}
+		arch, err := withTimeout(30*time.Second, func() (*ModelArch, error) { return CachedModelArch(model) })
+		if err != nil {
+			writeErr(w, 400, "读取模型文件头失败："+err.Error())
+			return
+		}
+		writeJSON(w, map[string]any{"arch": arch, "model": model})
+	}))
 	mux.HandleFunc("POST /api/groups/{id}/recommend", a.withGroup(a.handleRecommend))
 	mux.HandleFunc("GET /api/groups/{id}/info", a.withGroup(func(w http.ResponseWriter, r *http.Request, g Group) {
 		q := r.URL.Query()

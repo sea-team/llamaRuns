@@ -96,6 +96,17 @@ func TestBuildArgs(t *testing.T) {
 	if s := join(cli); strings.Contains(s, "--port") || strings.Contains(s, "-np") || strings.Contains(s, "--no-webui") {
 		t.Errorf("cli args: %s", s)
 	}
+	// 图片 token 参数只在启用视觉时传递
+	p.ImageMaxTokens = ptr(1024)
+	p.MmprojOffload = ptr(false)
+	novis, _ := BuildArgs(m, p, RunOpt{Port: 8080, GPUOK: true})
+	if s := join(novis); strings.Contains(s, "--image-max-tokens") || strings.Contains(s, "--no-mmproj-offload") {
+		t.Errorf("no vision args: %s", s)
+	}
+	vis, _ := BuildArgs(m, p, RunOpt{Port: 8080, GPUOK: true, Mmproj: "/m/mmproj.gguf"})
+	if s := join(vis); !strings.Contains(s, "--image-max-tokens 1024") || strings.Contains(s, "--image-min-tokens") || !strings.Contains(s, "--no-mmproj-offload") {
+		t.Errorf("vision args: %s", s)
+	}
 }
 
 func TestRecommendAssets(t *testing.T) {

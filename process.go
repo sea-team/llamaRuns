@@ -74,20 +74,22 @@ func (b *LogBuffer) Unsubscribe(ch chan LogLine) {
 // ---------- 实例 ----------
 
 type Instance struct {
-	ID        string    `json:"id"` // 与模型组 ID 相同
-	GroupName string    `json:"groupName"`
-	ModelName string    `json:"modelName"`
-	Mode      string    `json:"mode"`
-	Vision    bool      `json:"vision"`
-	ModelPath string    `json:"modelPath"`
-	Host      string    `json:"host"`
-	Port      int       `json:"port"`
-	Args      []string  `json:"args"`
-	Status    string    `json:"status"` // loading / running / stopping / stopped / error
-	PID       int       `json:"pid"`
-	StartedAt time.Time `json:"startedAt"`
-	ExitMsg   string    `json:"exitMsg"`
+	ID        string     `json:"id"` // 与模型组 ID 相同
+	GroupName string     `json:"groupName"`
+	ModelName string     `json:"modelName"`
+	Mode      string     `json:"mode"`
+	Vision    bool       `json:"vision"`
+	ModelPath string     `json:"modelPath"`
+	Host      string     `json:"host"`
+	Port      int        `json:"port"`
+	Args      []string   `json:"args"`
+	Status    string     `json:"status"` // loading / running / stopping / stopped / error
+	PID       int        `json:"pid"`
+	StartedAt time.Time  `json:"startedAt"`
+	ExitMsg   string     `json:"exitMsg"`
+	Speed     *SpeedStat `json:"speed,omitempty"` // 实时 token 速度（List 时填充）
 
+	speed  *speedMeter
 	cmd    *exec.Cmd
 	logs   *LogBuffer
 	done   chan struct{}
@@ -147,6 +149,7 @@ type argSpec struct {
 	kind      int  // argVal：带值；argTrue：为 true 时加 flag；argFalse：为 false 时加 flag
 	gpu       bool // 仅 GPU 方式有效
 	server    bool // 仅 llama-server 有效
+	vision    bool // 仅启用视觉（--mmproj）时有效
 }
 
 const (
@@ -193,6 +196,9 @@ var argSpecs = []argSpec{
 	{key: "reasoning", flag: "-rea"},
 	{key: "reasoningBudget", flag: "--reasoning-budget"},
 	{key: "chatTemplateKwargs", flag: "--chat-template-kwargs"},
+	{key: "imageMinTokens", flag: "--image-min-tokens", vision: true},
+	{key: "imageMaxTokens", flag: "--image-max-tokens", vision: true},
+	{key: "mmprojOffload", flag: "--no-mmproj-offload", kind: argFalse, gpu: true, vision: true},
 	{key: "apiKey", flag: "--api-key", server: true},
 	{key: "webui", flag: "--no-webui", kind: argFalse, server: true},
 	{key: "metrics", flag: "--metrics", kind: argTrue, server: true},
@@ -218,7 +224,7 @@ func BuildArgs(m Model, p Params, o RunOpt) ([]string, error) {
 	_ = dec.Decode(&vals)
 	for _, s := range argSpecs {
 		v, ok := vals[s.key]
-		if !ok || (s.gpu && cpu) || (s.server && o.CLI) {
+		if !ok || (s.gpu && cpu) || (s.server && o.CLI) || (s.vision && o.Mmproj == "") {
 			continue
 		}
 		switch s.kind {
@@ -405,7 +411,7 @@ func (m *Manager) Start(g Group, model Model, p Params, o RunOpt, bin string) (*
 		ID: g.ID, GroupName: g.Name, ModelName: model.Name, ModelPath: model.Path, Host: host, Port: port,
 		Mode: runMode(p, o), Vision: o.Mmproj != "",
 		Args: args, Status: "loading", StartedAt: time.Now(),
-		logs: NewLogBuffer(cfg.MaxLogLines), done: make(chan struct{}),
+		logs: NewLogBuffer(cfg.MaxLogLines), done: make(chan struct{}), speed: newSpeedMeter(),
 		launch: launchSpec{g, model, p, o, bin},
 	}
 	in.logs.Add("$ " + quoteCmd(bin, args))
@@ -422,7 +428,8 @@ func (m *Manager) Start(g Group, model Model, p Params, o RunOpt, bin string) (*
 	}
 	m.instances[g.ID] = in
 
-	go pumpLogs(pr, in.logs)
+	go pumpLogs(pr, in.logs, in.speed.feed)
+	go in.pollSlots(deref(p.APIKey, ""), func() bool { return !m.cfg.Get().NoLiveSpeed })
 	go func() {
 		err := cmd.Wait()
 		pw.Close()
@@ -476,7 +483,7 @@ func (m *Manager) waitReady(in *Instance) {
 }
 
 // pumpLogs 按 \n 或 \r 切分输出行。
-func pumpLogs(r io.Reader, lb *LogBuffer) {
+func pumpLogs(r io.Reader, lb *LogBuffer, onLine func(string)) {
 	sc := bufio.NewScanner(r)
 	sc.Buffer(make([]byte, 64*1024), 1024*1024)
 	sc.Split(func(data []byte, atEOF bool) (int, []byte, error) {
@@ -491,6 +498,9 @@ func pumpLogs(r io.Reader, lb *LogBuffer) {
 	for sc.Scan() {
 		if t := strings.TrimRight(sc.Text(), " "); t != "" {
 			lb.Add(t)
+			if onLine != nil {
+				onLine(t)
+			}
 		}
 	}
 	io.Copy(io.Discard, r)
@@ -625,7 +635,11 @@ func (m *Manager) List() []Instance {
 	defer m.mu.Unlock()
 	out := make([]Instance, 0, len(m.order))
 	for _, id := range m.order {
-		out = append(out, *m.instances[id])
+		in := *m.instances[id]
+		if in.alive() {
+			in.Speed = in.speed.snapshot()
+		}
+		out = append(out, in)
 	}
 	return out
 }

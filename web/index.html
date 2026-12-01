@@ -57,6 +57,7 @@
         <button id="btnClearLog">清屏</button>
         <span id="logInfo" class="muted"></span>
       </div>
+      <div id="logHints" class="log-hints" hidden></div>
       <div id="logView" class="log"></div>
     </div>
   </section>
@@ -95,7 +96,7 @@
         <div class="upd-ops">
           <button type="button" id="btnCheckUpd">检测更新</button>
           <button type="button" id="btnDoUpd" class="primary" disabled>更新所选</button>
-          <button type="button" id="btnCancelUpd" hidden>取消</button>
+          <button type="button" id="btnCancelUpd" hidden title="已下载的部分会保留，下次更新时接着下载">取消</button>
           <span id="updInfo" class="muted small"></span>
         </div>
         <div id="updTask" class="upd-task" hidden></div>
@@ -119,6 +120,7 @@
       <fieldset>
         <legend>运行</legend>
         <label class="inline"><input type="checkbox" name="allowMulti"> 允许同时运行多个模型（默认单开，启动新模型会停止旧模型）</label>
+        <label class="inline"><input type="checkbox" name="liveSpeed"> 生成中显示实时速度（处理请求时每秒查询一次 llama-server 的 /slots，对性能影响极小；关闭后只显示处理提示进度和每次请求结束后的统计）</label>
         <div class="grid">
           <label>日志保留行数<input name="maxLogLines" type="number" min="100"></label>
           <label>自动分配端口起始值<input name="basePort" type="number" min="1"></label>

@@ -452,6 +452,20 @@ func (a *App) runUpdate(ctx context.Context, tag string, jobs []updateJob) error
 	if err := os.MkdirAll(cacheDir, 0o755); err != nil {
 		return err
 	}
+	// 清理不属于本次更新的旧文件（旧版本的安装包或未完成的下载），本次的 .part 保留用于续传
+	keep := map[string]bool{}
+	for _, j := range jobs {
+		for _, as := range append([]ReleaseAsset{j.main}, j.deps...) {
+			keep[as.Name], keep[as.Name+".part"], keep[as.Name+".part.meta"] = true, true, true
+		}
+	}
+	if ents, err := os.ReadDir(cacheDir); err == nil {
+		for _, e := range ents {
+			if !keep[e.Name()] {
+				os.RemoveAll(filepath.Join(cacheDir, e.Name()))
+			}
+		}
+	}
 	// 先下载全部文件，避免停止实例后才发现下载失败
 	for _, j := range jobs {
 		for _, as := range append([]ReleaseAsset{j.main}, j.deps...) {
@@ -459,6 +473,9 @@ func (a *App) runUpdate(ctx context.Context, tag string, jobs []updateJob) error
 			if err := a.download(ctx, as, filepath.Join(cacheDir, as.Name)); err != nil {
 				if ctx.Err() != nil {
 					return ctx.Err()
+				}
+				if _, e := os.Stat(filepath.Join(cacheDir, as.Name+".part")); e == nil {
+					return fmt.Errorf("下载 %s 失败：%w（已下载部分已保存，再次更新会接着下载；也可在设置中配置 GitHub 代理）", as.Name, err)
 				}
 				return fmt.Errorf("下载 %s 失败：%w（可在设置中配置 GitHub 代理）", as.Name, err)
 			}
@@ -585,7 +602,11 @@ func (a *App) download(ctx context.Context, as ReleaseAsset, dst string) error {
 	return a.downloadFrom(ctx, as, dst, as.URL)
 }
 
-// downloadFrom 从 src 下载发布包到 dst（已存在且校验通过时跳过），校验 sha256。
+// errVerify 表示下载内容校验失败（大小或 sha256 不符），此时丢弃已下载部分、不再续传。
+var errVerify = errors.New("校验失败")
+
+// downloadFrom 从 src 下载发布包到 dst（已存在且校验通过时跳过）。网络中断时自动重试并断点续传，
+// 未完成的部分保存在 dst.part（dst.part.meta 记录大小与校验值），面板重启或取消后再次更新也会接着下载。
 func (a *App) downloadFrom(ctx context.Context, as ReleaseAsset, dst, src string) error {
 	u := a.upd
 	want := strings.TrimPrefix(as.Digest, "sha256:")
@@ -596,6 +617,44 @@ func (a *App) downloadFrom(ctx context.Context, as ReleaseAsset, dst, src string
 			return nil
 		}
 	}
+	const retries = 3
+	var err error
+	for i := 0; i <= retries; i++ {
+		if i > 0 {
+			u.logf("下载中断（%v），%d 秒后续传（第 %d/%d 次重试）", err, 3*i, i, retries)
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(time.Duration(3*i) * time.Second):
+			}
+		}
+		err = a.downloadOnce(ctx, as, dst, src, want)
+		if err == nil || ctx.Err() != nil || errors.Is(err, errVerify) {
+			return err
+		}
+	}
+	return err
+}
+
+// partMeta 标识 .part 对应的发布包，防止同名但内容不同的文件（如 cudart 包跨版本）被错误续传。
+func partMeta(as ReleaseAsset) string { return fmt.Sprintf("%s|%d|%s", as.Name, as.Size, as.Digest) }
+
+// downloadOnce 进行一次下载：.part 有效时用 Range 请求续传，服务器不支持续传时从头下载。
+func (a *App) downloadOnce(ctx context.Context, as ReleaseAsset, dst, src, want string) error {
+	u := a.upd
+	tmp, metaPath := dst+".part", dst+".part.meta"
+	var have int64
+	if st, err := os.Stat(tmp); err == nil {
+		if m, _ := os.ReadFile(metaPath); string(m) == partMeta(as) && st.Size() > 0 && (as.Size <= 0 || st.Size() < as.Size) {
+			have = st.Size()
+		}
+	}
+	if have == 0 {
+		os.Remove(tmp)
+		if err := os.WriteFile(metaPath, []byte(partMeta(as)), 0o644); err != nil {
+			return err
+		}
+	}
 	c, err := a.info.clientWith(proxyFor(a.cfg.Get(), netGitHub), 0)
 	if err != nil {
 		return err
@@ -604,20 +663,47 @@ func (a *App) downloadFrom(ctx context.Context, as ReleaseAsset, dst, src string
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	req, _ := http.NewRequestWithContext(ctx, "GET", src, nil)
+	if have > 0 {
+		req.Header.Set("Range", fmt.Sprintf("bytes=%d-", have))
+	}
 	resp, err := c.Do(req)
 	if err != nil {
 		return err
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode != 200 {
+	h := sha256.New()
+	var f *os.File
+	switch {
+	case have > 0 && resp.StatusCode == http.StatusPartialContent && strings.HasPrefix(resp.Header.Get("Content-Range"), fmt.Sprintf("bytes %d-", have)):
+		// 续传：先把已下载部分计入校验
+		pf, err := os.Open(tmp)
+		if err != nil {
+			return err
+		}
+		_, err = io.Copy(h, pf)
+		pf.Close()
+		if err != nil {
+			return err
+		}
+		if f, err = os.OpenFile(tmp, os.O_WRONLY|os.O_APPEND, 0o644); err != nil {
+			return err
+		}
+		u.logf("继续下载 %s（已下载 %s / %s）", as.Name, sizeText(have), sizeText(as.Size))
+	case resp.StatusCode == http.StatusOK:
+		if have > 0 {
+			u.logf("服务器不支持续传，%s 从头下载", as.Name)
+			have = 0
+		}
+		if f, err = os.Create(tmp); err != nil {
+			return err
+		}
+	case resp.StatusCode == http.StatusRequestedRangeNotSatisfiable || resp.StatusCode == http.StatusPartialContent:
+		os.Remove(tmp) // 已下载部分无效或续传位置不符，下次从头下载
+		return fmt.Errorf("HTTP %d", resp.StatusCode)
+	default:
 		return fmt.Errorf("HTTP %d", resp.StatusCode)
 	}
-	tmp := dst + ".part"
-	f, err := os.Create(tmp)
-	if err != nil {
-		return err
-	}
-	h := sha256.New()
+	u.addDone(have)
 	last := time.Now()
 	var lmu sync.Mutex
 	stalled := false
@@ -645,13 +731,18 @@ func (a *App) downloadFrom(ctx context.Context, as ReleaseAsset, dst, src string
 		}
 	}()
 	buf := make([]byte, 256<<10)
-	var n int64
+	n := have
+	// fail 撤销本次计入的进度（重试或改用其它来源时会重新计入已下载部分）
+	fail := func(err error) error {
+		u.addDone(-n)
+		return err
+	}
 	for {
 		k, rerr := resp.Body.Read(buf)
 		if k > 0 {
 			if _, err := f.Write(buf[:k]); err != nil {
 				f.Close()
-				return err
+				return fail(err)
 			}
 			h.Write(buf[:k])
 			n += int64(k)
@@ -664,32 +755,39 @@ func (a *App) downloadFrom(ctx context.Context, as ReleaseAsset, dst, src string
 			break
 		}
 		if rerr != nil {
-			f.Close()
-			os.Remove(tmp)
-			u.addDone(-n)
+			f.Close() // 保留 .part 以便续传
 			lmu.Lock()
 			st := stalled
 			lmu.Unlock()
 			if st {
-				return errors.New("超过 60 秒没有收到数据")
+				return fail(errors.New("超过 60 秒没有收到数据"))
 			}
-			return rerr
+			return fail(rerr)
 		}
 	}
 	if err := f.Close(); err != nil {
-		return err
+		return fail(err)
+	}
+	discard := func(err error) error {
+		os.Remove(tmp)
+		os.Remove(metaPath)
+		return fail(fmt.Errorf("%w：%v", errVerify, err))
 	}
 	if as.Size > 0 && n != as.Size {
-		os.Remove(tmp)
-		u.addDone(-n)
-		return fmt.Errorf("文件大小不符（%d / %d）", n, as.Size)
+		return discard(fmt.Errorf("文件大小不符（%d / %d）", n, as.Size))
 	}
 	if want != "" && hex.EncodeToString(h.Sum(nil)) != want {
-		os.Remove(tmp)
-		u.addDone(-n)
-		return errors.New("sha256 校验失败")
+		return discard(errors.New("sha256 不一致"))
 	}
+	os.Remove(metaPath)
 	return os.Rename(tmp, dst)
+}
+
+func sizeText(b int64) string {
+	if b < 1<<20 {
+		return fmt.Sprintf("%d KB", b>>10)
+	}
+	return fmt.Sprintf("%.1f MB", float64(b)/(1<<20))
 }
 
 func (u *Updater) addDone(n int64) {

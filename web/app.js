@@ -67,13 +67,13 @@ const FIELDS = [
     tip: '显存充裕（如 24GB 跑 8B）填 `999` 全部放入，最快且结果稳定；显存紧张填 `auto`，配合 -fit 自动计算；也可填具体层数。不确定时用上方「推荐配置」计算。' },
   { k: 'fit', label: '自动适配显存', flag: '-fit', type: 'select', opts: ONOFF,
     hint: '启动时按显卡剩余显存，自动调整你没有手动设置的参数（如 GPU 层数、上下文长度），避免显存溢出。',
-    tip: '新版默认开启，一般不用改；想完全手动控制时选 off。' },
+    tip: '新版默认开启，一般不用改。GPU 层数填了具体数值时 -fit 不生效（只能选 off），要自动适配请把 GPU 层数设为 `auto`。' },
   { k: 'fitTarget', label: '每卡预留显存', flag: '-fitt', unit: 'MiB', type: 'text',
     hint: '-fit 计算时给每块显卡留出的空闲显存，留给桌面、浏览器等其它程序。',
     tip: '默认 `1024`。同时还要玩游戏、跑其它模型时调大；多卡可分别设置，如 `1024,2048`。' },
   { k: 'fitCtx', label: '最小上下文', flag: '-fitc', type: 'int',
-    hint: '-fit 为了省显存而缩小上下文时，不会低于这个值；仍然放不下就改为减少 GPU 层数。',
-    tip: '默认 `4096`。对话需要更长记忆时调大。' },
+    hint: '-fit 为了省显存而缩小上下文时，不会低于这个值；仍然放不下就改为减少 GPU 层数。只在上下文长度为 0（模型最大）时有效。',
+    tip: '想“显存能放多少上下文就用多少，但至少 N”时：上下文长度设 `0`，这里填 N（如 `32768`）。上下文长度填了具体数值时此项不生效。' },
   { k: 'device', label: '计算设备', flag: '--device', type: 'text',
     hint: '指定用哪些显卡/设备计算。',
     tip: '留空自动使用全部可用设备。设备名见设置页“检测”结果，如 `CUDA0`、`Vulkan0`，多个用逗号分隔。' },
@@ -98,6 +98,7 @@ const FIELDS = [
 
   { sec: '上下文与性能', icon: '⚡', note: '决定能处理多长的对话，以及内存/显存占用和处理速度' },
   { k: 'ctxSize', label: '上下文长度', flag: '-c', unit: 'token', type: 'int', common: true,
+    presets: [[4096, '4K'], [8192, '8K'], [16384, '16K'], [32768, '32K'], [65536, '64K'], [131072, '128K'], [262144, '256K'], [0, '模型最大']],
     hint: '模型一次能“记住”的内容上限：提示词 + 历史对话 + 回复都算在内。越大越占内存/显存。',
     tip: '日常对话 `8192`~`16384`，长文档/代码 `32768`。填 `0` 表示用模型最大值（可能 128K 以上，容易爆显存）。1 个汉字约 1~2 个 token。' },
   { k: 'threads', label: 'CPU 线程数', flag: '-t', type: 'int',
@@ -159,9 +160,10 @@ const FIELDS = [
   { k: 'seed', label: '随机种子', flag: '-s', type: 'int',
     hint: '固定种子后，相同输入和参数会得到相同输出。',
     tip: '对比调参效果时固定一个数字；`-1` 表示每次随机（默认）。' },
-  { k: 'nPredict', label: '最大回复长度', flag: '-n', unit: 'token', type: 'int',
+  { k: 'nPredict', label: '最大回复长度', flag: '-n', unit: 'token', type: 'int', common: true,
+    presets: [[4096, '4K'], [8192, '8K'], [16384, '16K'], [32768, '32K'], [65536, '64K'], [-1, '不限']],
     hint: '单次回复最多生成的 token 数。',
-    tip: '`-1` 不限制（直到模型自行结束或上下文用满）。客户端请求中的 max_tokens 会覆盖此值。' },
+    tip: '`-1` 不限制（直到模型自行结束或上下文用满）。客户端请求中的 max_tokens 会覆盖此值。输入 + 回复不能超过上下文长度，思考类模型的思考内容也算在回复里，建议 `8192` 以上。' },
 
   { sec: '模板与推理', icon: '🧠', note: '聊天格式、工具调用和思考模式' },
   { k: 'jinja', label: 'Jinja 聊天模板', flag: '--jinja', flagOff: '--no-jinja', type: 'bool',
@@ -176,6 +178,17 @@ const FIELDS = [
   { k: 'chatTemplateKwargs', label: '模板参数', flag: '--chat-template-kwargs', type: 'text',
     hint: '传给聊天模板的额外参数（JSON 格式）。',
     tip: '例如 `{"enable_thinking":false}` 可关闭 Qwen3 的思考。' },
+
+  { sec: '视觉（多模态）', icon: '🖼️', note: '仅在启用视觉功能（--mmproj）启动时传递，不开视觉时自动忽略' },
+  { k: 'imageMaxTokens', label: '图片最多 token', flag: '--image-max-tokens', unit: 'token', type: 'int',
+    hint: '每张图片编码后最多占用的 token 数，大图会按比例缩小到这个范围内。图片 token 计入上下文：动态分辨率模型（如 Qwen2.5-VL、Qwen3-VL）一张大图可能上万，超出上下文会报 exceeds the available context size。',
+    tip: '上下文不大时填 `1024`~`2048`；要看清大图细节、小字时调高并同步加大上下文长度。需要较新的 llama.cpp，旧版不认识会启动失败。' },
+  { k: 'imageMinTokens', label: '图片最少 token', flag: '--image-min-tokens', unit: 'token', type: 'int',
+    hint: '每张图片编码后至少占用的 token 数，小图会被放大到这个范围。越多细节越好，但越占上下文和计算时间。',
+    tip: '一般留空用模型默认；需要精确定位（grounding）、识别小图时调高，如 `1024`。不能大于“图片最多 token”。显存小（4GB 左右）时不建议设置，小图被放大后视觉编码更占显存。' },
+  { k: 'mmprojOffload', label: '视觉编码放显存', type: 'bool', flagOff: '--no-mmproj-offload',
+    hint: '视觉投影模型（mmproj）默认放到显卡上计算，处理图片快。关闭后改由 CPU 编码图片，不占显存，但每张图要多等几秒到几十秒。',
+    tip: '一般保持开启。显存小、处理图片时崩溃（CUDA error、failed to launch）或显存不足时关闭。仅 GPU 运行方式有效。' },
 
   { sec: '服务', icon: '🌐', note: '仅 llama-server 生效，llama-cli 会忽略' },
   { k: 'host', label: '监听地址', flag: '--host', type: 'text',
@@ -254,9 +267,19 @@ function renderFields(container, values, inherit, isModel) {
       .map(x => `<code class="pf-flag">${esc(x)}</code>`).join('');
     lab.innerHTML = `<div class="pf-head"><span class="pf-name">${esc(f.label)}</span>${flags}` +
       `${f.unit ? `<span class="pf-unit">${esc(f.unit)}</span>` : ''}${f.common ? '<span class="pf-badge">常用</span>' : ''}</div>${input}` +
+      (f.presets ? `<div class="pf-presets">${f.presets.map(([pv, pl]) =>
+        `<button type="button" data-preset="${esc(pv)}" class="${String(v ?? '') === String(pv) ? 'active' : ''}" title="${esc(f.flag + ' ' + pv)}">${esc(pl)}</button>`).join('')}</div>` : '') +
       (f.hint ? `<div class="pf-desc">${tipHTML(f.hint)}</div>` : '') +
-      (f.tip ? `<div class="pf-tip"><b>怎么填</b>${tipHTML(f.tip)}</div>` : '');
+      (f.tip ? `<div class="pf-tip"><b>怎么填</b>${tipHTML(f.tip)}</div>` : '') +
+      '<div class="pf-lock" hidden></div>';
     container.appendChild(lab);
+    if (f.k === 'ctxSize') {
+      const kv = document.createElement('div');
+      kv.className = 'kv-est wide';
+      kv.dataset.search = 'kv 缓存 占用 估算 显存 内存 上下文 -c -ctk -ctv';
+      kv.hidden = true;
+      container.appendChild(kv);
+    }
   }
   const q = $('.pf-q', container), common = $('.pf-common', container);
   const apply = () => {
@@ -265,6 +288,7 @@ function renderFields(container, values, inherit, isModel) {
     const flush = () => { if (sec) sec.hidden = !shown; };
     for (const el of container.children) {
       if (el.classList.contains('fsec')) { flush(); sec = el; shown = 0; continue; }
+      if (el.classList.contains('kv-est')) { el.hidden = !el.dataset.ready || (!!kw && !el.dataset.search.includes(kw)); if (!el.hidden) shown++; continue; }
       if (!el.classList.contains('pf')) continue;
       el.hidden = (common.checked && !el.dataset.common) || (kw && !el.dataset.search.includes(kw));
       if (!el.hidden) shown++;
@@ -273,11 +297,87 @@ function renderFields(container, values, inherit, isModel) {
   };
   q.oninput = apply;
   common.onchange = apply;
+  // 快速选择：点击填入（再次点击已选中的项则清空为继承/默认），并同步高亮
+  const syncPresets = lab => lab?.querySelectorAll('[data-preset]').forEach(b =>
+    b.classList.toggle('active', b.dataset.preset === $(`[name="${lab.dataset.k}"]`, lab).value.trim()));
+  container.onclick = e => {
+    const b = e.target.closest('[data-preset]');
+    if (!b) return;
+    const lab = b.closest('.pf'), input = $(`[name="${lab.dataset.k}"]`, lab);
+    input.value = b.classList.contains('active') ? '' : b.dataset.preset;
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  };
   // 修改后即时标记，方便看出哪些参数不是默认值
   container.oninput = container.onchange = e => {
     const lab = e.target.closest?.('.pf');
-    if (lab && e.target.name) lab.classList.toggle('set', e.target.value.trim() !== '');
+    if (lab && e.target.name) { lab.classList.toggle('set', e.target.value.trim() !== ''); syncPresets(lab); }
+    if (e.target.name) { applyConflicts(container, inherit); container._kv?.(); }
   };
+  applyConflicts(container, inherit);
+}
+
+// ---------- 参数冲突 ----------
+// 某些参数设置后，另一些参数（或选项）不会生效甚至导致启动失败，此时把后者锁定为不可设置并说明原因；
+// 锁定时原值暂存，冲突解除后自动恢复。规则按顺序计算，已被锁定的参数视为未设置（避免互相锁死）。
+const notAuto = v => v !== '' && v !== 'auto';
+const QUANT_V = CACHE_TYPES.filter(t => !['f16', 'bf16', 'f32'].includes(t));
+const nglSet = v => notAuto(v('nGpuLayers')) && `GPU 层数已指定为 ${v('nGpuLayers')}，-fit 不会再自动调整`;
+const CONFLICTS = [
+  { k: 'fit', opts: ['on'], when: [v => nglSet(v) && nglSet(v) + '（启动会提示 failed to fit params）。只能选 off 或留空；要自动适配请把 GPU 层数改为 auto'] },
+  { k: 'fitTarget', when: [nglSet, v => v('fit') === 'off' && '自动适配显存已关闭'] },
+  { k: 'fitCtx', when: [nglSet, v => v('fit') === 'off' && '自动适配显存已关闭',
+    v => parseInt(v('ctxSize'), 10) > 0 && `上下文长度已指定为 ${v('ctxSize')}，-fit 不会缩小上下文。要让 -fit 自动选择上下文，把上下文长度设为 0（模型最大）`] },
+  { k: 'cpuMoe', when: [v => parseInt(v('nCpuMoe'), 10) > 0 && '已设置「前 N 层专家放 CPU」-ncmoe，两者二选一'] },
+  { k: 'nCpuMoe', when: [v => v('cpuMoe') === 'true' && '已开启「MoE 专家全部放 CPU」-cmoe，两者二选一'] },
+  { k: 'tensorSplit', when: [v => v('splitMode') === 'none' && '多卡切分方式为 none（只用主卡），分配比例不生效'] },
+  { k: 'flashAttn', opts: ['off'], when: [v => QUANT_V.includes(v('cacheTypeV')) && `V 缓存精度为 ${v('cacheTypeV')}，量化 V 缓存需要 Flash Attention，不能选 off`] },
+  { k: 'cacheTypeV', opts: QUANT_V, when: [v => v('flashAttn') === 'off' && 'Flash Attention 已关闭，V 缓存只能用 f16 / bf16 / f32'] },
+  { k: 'reasoningBudget', when: [v => v('reasoning') === 'off' && '思考模式已关闭，思考预算不生效'] },
+  { k: 'chatTemplateKwargs', when: [v => v('jinja') === 'false' && 'Jinja 聊天模板已关闭，模板参数不生效'] },
+];
+
+function applyConflicts(container, inherit) {
+  const locked = new Set();
+  const input = k => container.querySelector(`[name="${k}"]`);
+  const v = k => {
+    if (locked.has(k)) return '';
+    const el = input(k), x = el ? el.value.trim() : '';
+    return x !== '' ? x : String(inherit[k] ?? '');
+  };
+  for (const r of CONFLICTS) {
+    const el = input(r.k);
+    if (!el) continue;
+    const lab = el.closest('.pf'), lock = $('.pf-lock', lab);
+    let why = '';
+    for (const w of r.when) { why = w(v) || ''; if (why) break; }
+    const optSet = r.opts ? new Set(r.opts) : null;
+    // 锁定整项或部分选项
+    if (optSet) {
+      for (const o of el.options) {
+        if (!optSet.has(o.value)) continue;
+        if (why) { if (!o.disabled) { o.disabled = true; o.dataset.lock = '1'; } }
+        else if (o.dataset.lock) { o.disabled = false; delete o.dataset.lock; }
+      }
+    } else {
+      el.disabled = !!why;
+      lab.querySelectorAll('[data-preset]').forEach(b => b.disabled = !!why);
+    }
+    const hit = why && (!optSet || optSet.has(el.value));
+    if (hit && el.value !== '') { el.dataset.stash = el.value; el.value = ''; }
+    else if (!why && el.dataset.stash !== undefined) {
+      if (el.value === '') el.value = el.dataset.stash;
+      delete el.dataset.stash;
+    }
+    if (why && !optSet) locked.add(r.k);
+    lab.classList.toggle('locked', !!why && !optSet);
+    lab.classList.toggle('set', el.value.trim() !== '');
+    lock.hidden = !why;
+    if (why) lock.innerHTML = `🔒 ${esc(why)}` + (el.dataset.stash !== undefined ? `<span class="muted">（原值 ${esc(el.dataset.stash)} 已暂存，冲突解除后恢复）</span>` : '');
+  }
+  container.querySelectorAll('.pf').forEach(lab => {
+    const el = $(`[name="${lab.dataset.k}"]`, lab);
+    if (el) lab.querySelectorAll('[data-preset]').forEach(b => b.classList.toggle('active', b.dataset.preset === el.value.trim()));
+  });
 }
 
 function collectFields(container) {
@@ -293,8 +393,125 @@ function collectFields(container) {
     else out[f.k] = f.type === 'textarea' ? el.value : raw;
     if (typeof out[f.k] === 'number' && isNaN(out[f.k])) throw new Error(`「${f.label}」不是有效数字`);
   }
+  if (out.imageMinTokens > 0 && out.imageMaxTokens > 0 && out.imageMinTokens > out.imageMaxTokens)
+    throw new Error('「图片最少 token」不能大于「图片最多 token」');
+  if (out.ubatchSize > 0 && out.batchSize > 0 && out.ubatchSize > out.batchSize)
+    throw new Error('「物理批大小 -ub」不能大于「逻辑批大小 -b」');
   return out;
 }
+
+// ---------- KV 缓存估算 ----------
+// 读取模型 GGUF 结构（服务端缓存），按表单中实际生效的上下文、K/V 精度、运行方式实时估算 KV 缓存占用。
+// 每个值的字节数：量化类型每 32 个值一块，如 q8_0 每块 34 字节、q4_0 每块 18 字节。
+const CT_BYTES = { f32: 4, f16: 2, bf16: 2, q8_0: 34 / 32, q5_1: 24 / 32, q5_0: 22 / 32, q4_1: 20 / 32, q4_0: 18 / 32, iq4_nl: 18 / 32 };
+const archCache = new Map();
+function loadArch(gid, variant) {
+  const key = gid + '|' + variant;
+  if (!archCache.has(key)) {
+    const p = api(`/api/groups/${gid}/arch?variant=${encodeURIComponent(variant)}`);
+    p.catch(() => archCache.delete(key));
+    archCache.set(key, p);
+  }
+  return archCache.get(key);
+}
+
+// kvCalc 计算 KV 缓存占用。val(k) 返回参数的生效值（表单填写优先，否则为继承/默认值）。
+function kvCalc(a, val) {
+  const r = { notes: [], warns: [] };
+  let ctx = parseInt(val('ctxSize'), 10);
+  if (!(ctx > 0)) {
+    ctx = a.ctxTrain || 4096;
+    r.notes.push(`上下文为 0，按模型训练长度 ${ctx} 计算`);
+  } else if (a.ctxTrain && ctx > a.ctxTrain) {
+    r.warns.push(`超过模型训练长度 ${a.ctxTrain}，超出部分回答质量可能明显下降`);
+  }
+  r.ctx = ctx;
+  const ct = t => (CT_BYTES[t] ? t : 'f16');
+  r.ctk = ct(val('cacheTypeK')); r.ctv = ct(val('cacheTypeV'));
+  const kTok = a.kPerToken ?? a.kvPerToken / 2, vTok = a.vPerToken ?? a.kvPerToken / 2;
+  const size = (tk, tv, c = ctx) => kTok * c * CT_BYTES[tk] / 2 + vTok * c * CT_BYTES[tv] / 2;
+  r.k = kTok * ctx * CT_BYTES[r.ctk] / 2;
+  r.v = vTok * ctx * CT_BYTES[r.ctv] / 2;
+  r.total = r.k + r.v;
+  r.per1k = size(r.ctk, r.ctv, 1024);
+  r.cmp = ['f16', 'q8_0', 'q4_0'].map(t => [t, size(t, t)]);
+  // 存放位置：CPU 方式或关闭 KV 放显存时在内存；指定 GPU 层数时按层比例分到显存
+  const cpu = state.server.gpuOk === false || val('mode') === 'cpu';
+  const ngl = val('nGpuLayers').toLowerCase();
+  const n = parseInt(ngl, 10);
+  if (cpu) r.where = '内存（CPU 方式）';
+  else if (val('kvOffload') === 'false') r.where = '内存（已关闭“KV 缓存放显存”，-nkvo）';
+  else if (ngl !== '' && !isNaN(n) && n < (a.layers || 0)) {
+    const g = r.total * Math.max(n, 0) / a.layers;
+    r.where = `显存约 ${fmtBytes(g)} + 内存约 ${fmtBytes(r.total - g)}（-ngl ${n}，按 ${n}/${a.layers} 层分配）`;
+  } else if (ngl === '' || ngl === 'auto') r.where = '显存（-ngl auto 时放不下的层连同其 KV 留在内存）';
+  else r.where = '显存';
+  if (r.ctv !== 'f16' && r.ctv !== 'bf16' && r.ctv !== 'f32' && val('flashAttn') === 'off')
+    r.warns.push('V 缓存量化需要开启 Flash Attention，当前 -fa off 会启动失败');
+  const np = parseInt(val('parallel'), 10);
+  if (np > 1) r.notes.push(`并发槽数 ${np}：总占用不变，每个请求最多约 ${Math.floor(ctx / np)} token`);
+  const img = parseInt(val('imageMaxTokens'), 10);
+  if (img > 0) r.notes.push(`每张图片最多 ${img} token，上下文约可容纳 ${Math.floor(ctx / img)} 张图`);
+  if (a.mla) r.notes.push('MLA 结构，KV 缓存已压缩');
+  if (a.swa) r.notes.push(`含滑动窗口注意力层（窗口 ${a.swa}），实际占用会低于估算`);
+  if (a.kvLayers && a.kvLayers < a.layers) r.notes.push(`${a.layers} 层中仅 ${a.kvLayers} 层需要 KV 缓存（其余为线性/循环注意力）`);
+  return r;
+}
+
+function kvHTML(a, model, val, extra) {
+  const r = kvCalc(a, val);
+  const types = r.ctk === r.ctv ? r.ctk : `K ${r.ctk} / V ${r.ctv}`;
+  const sum = model.size + r.total;
+  return `<div class="kv-main"><span class="kv-total">${fmtBytes(r.total)}</span>
+      <span>上下文 <b>${r.ctx}</b> token · ${esc(types)} · 每 1K token 约 ${fmtBytes(r.per1k)}</span></div>
+    <div class="kv-row">K ${fmtBytes(r.k)}${a.vPerToken ? ` + V ${fmtBytes(r.v)}` : ''} · 位置：${esc(r.where)}</div>
+    <div class="kv-row">模型文件 ${fmtBytes(model.size)} + KV 缓存 ≈ <b>${fmtBytes(sum)}</b>（另需计算缓冲约数百 MB${extra || ''}）</div>
+    <div class="kv-row">同上下文对比：${r.cmp.map(([t, b]) => `<code>${t}</code> ${fmtBytes(b)}`).join(' · ')}</div>
+    ${r.warns.map(w => `<div class="kv-row hot">⚠ ${esc(w)}</div>`).join('')}
+    ${r.notes.length ? `<div class="kv-row muted">${r.notes.map(esc).join('；')}</div>` : ''}`;
+}
+
+// setupKV 在参数表单的“上下文长度”下方显示 KV 缓存估算。g 为模型组（模型参数）；为空时可从全部模型中选择（全局参数）。
+let kvGlobalSel = '';
+function setupKV(container, inherit, g) {
+  const el = $('.kv-est', container);
+  if (!el) return;
+  const opts = [];
+  for (const gr of g ? [g] : state.groups) for (const v of gr.variants)
+    opts.push({ g: gr, v, key: gr.id + '|' + v.path, label: (g ? '' : gr.name + ' · ') + (v.quant || v.name) + ' · ' + fmtBytes(v.size) });
+  if (!opts.length) { delete el.dataset.ready; el.hidden = true; container._kv = null; return; }
+  const want = g ? g.id + '|' + (g.lastVariant || '') : kvGlobalSel;
+  let idx = opts.findIndex(o => o.key === want);
+  if (idx < 0 && !g) idx = opts.findIndex(o => o.v.path === o.g.lastVariant);
+  idx = Math.max(idx, 0);
+  el.dataset.ready = '1';
+  el.hidden = false;
+  el.innerHTML = `<div class="kv-head"><b>🧮 KV 缓存占用估算</b><span class="muted small">按当前填写的上下文、K/V 精度、运行方式实时计算</span>
+      ${opts.length > 1 ? `<select class="kv-model">${opts.map((o, i) => `<option value="${i}"${i === idx ? ' selected' : ''}>${esc(o.label)}</option>`).join('')}</select>`
+      : `<span class="small">${esc(opts[0].label)}</span>`}</div><div class="kv-body small muted">读取模型结构…</div>`;
+  const sel = $('.kv-model', el), body = $('.kv-body', el);
+  const val = k => {
+    const f = container.querySelector(`[name="${k}"]`);
+    const x = f ? f.value.trim() : '';
+    return x !== '' ? x : String(inherit[k] ?? '');
+  };
+  let seq = 0;
+  const update = async () => {
+    const o = opts[sel ? +sel.value : 0];
+    const my = ++seq;
+    try {
+      const d = await loadArch(o.g.id, o.v.path);
+      if (my !== seq) return;
+      const extra = !g && o.g.hasParams ? '；该模型组设置了独立参数，实际以模型参数为准' : '';
+      body.classList.remove('muted');
+      body.innerHTML = kvHTML(d.arch, d.model, val, extra);
+    } catch (e) { if (my === seq) body.textContent = '无法估算：' + e.message; }
+  };
+  if (sel) sel.onchange = () => { if (!g) kvGlobalSel = opts[+sel.value].key; update(); };
+  container._kv = update;
+  update();
+}
+const setupGlobalKV = () => state.defaults && setupKV($('#globalParams'), state.defaults, null);
 
 // ---------- 对话框 ----------
 function openDialog(title, bodyHTML, buttons = []) {
@@ -534,6 +751,7 @@ async function loadModels() {
   try { state.groups = await api('/api/groups'); } catch (e) { toast(e.message, true); }
   renderModels();
   recGroups();
+  if (!$('#globalParams .kv-model:focus')) setupGlobalKV();
   // 提示无法访问的目录（如网络共享掉线），使用刚才扫描的结果
   try {
     const bad = (await api('/api/dirs?cached=1')).filter(x => x.error);
@@ -706,6 +924,7 @@ async function paramsDialog(g) {
     },
   ]);
   renderFields($('#mParams', body), d.params || {}, d.inherit || {}, true);
+  setupKV($('#mParams', body), d.inherit || {}, g);
 }
 
 // ---------- 模型介绍 ----------
@@ -812,7 +1031,8 @@ function renderInstances() {
       ${i.groupName !== i.modelName ? `<div class="small">${esc(i.modelName)}</div>` : ''}
       <div class="muted small">端口 ${i.port} · PID ${i.pid} · 启动于 ${new Date(i.startedAt).toLocaleTimeString()}</div>
       <div class="muted small" data-mem="${i.id}"></div>
-      ${i.status === 'running' ? `<div class="small"><a href="${instLink(i)}" target="_blank" rel="noopener">${instLink(i)}</a>（OpenAI 兼容接口：${instLink(i)}/v1）</div>` : ''}
+      ${alive ? `<div class="spd" data-speed="${i.id}">${speedHTML(i.speed)}</div>` : ''}
+      ${i.status === 'running' ? accessHTML(i) : ''}
       ${i.exitMsg && !alive ? `<div class="small muted">${esc(i.exitMsg)}</div>` : ''}
       <div class="ops">
         ${alive ? `<button data-act="stop" class="danger">停止</button>` : `<button data-act="restart" class="primary">重新启动</button><button data-act="remove">移除</button>`}
@@ -820,6 +1040,52 @@ function renderInstances() {
     </div>`;
   }).join('') || '<div class="muted">暂无运行实例，请在「模型」页启动模型。</div>';
   updateInstanceMem();
+}
+// speedHTML 显示实时 token 速度：处理提示（预填充）的进度与速度、生成速度，空闲时显示上次请求的统计
+function speedHTML(sp) {
+  if (!sp) return '';
+  const f = v => (v >= 100 ? v.toFixed(0) : v.toFixed(1));
+  const multi = sp.busy > 1 ? ` · ${sp.busy} 个请求` : '';
+  if (state.config?.noLiveSpeed && sp.state !== 'idle') return `<span class="spd-tag p">处理中</span>` +
+    (sp.promptTps && sp.promptPct < 1 ? `提示 ${f(sp.promptTps)} t/s · ${(sp.promptPct * 100).toFixed(0)}%` : '<span class="muted">实时速度已关闭，结束后显示统计</span>') + multi;
+  if (sp.state === 'prompt') return `<span class="spd-tag p">处理提示</span>` +
+    (sp.promptTps ? `<b class="spd-v">${f(sp.promptTps)}</b> t/s · ${(sp.promptPct * 100).toFixed(0)}%（${sp.promptDone} token）` : '<span class="muted">读取输入中…</span>') + multi;
+  if (sp.state === 'gen') return `<span class="spd-tag g">生成中</span>` +
+    (sp.genTps ? `<b class="spd-v">${f(sp.genTps)}</b> t/s · 已生成 ${sp.genTokens}` : `<span class="muted">${sp.slotsApi ? '计算中…' : '当前版本不提供实时生成速度'}</span>`) + multi;
+  const l = sp.last;
+  if (!l) return '<span class="spd-tag">空闲</span><span class="muted">等待请求</span>';
+  return `<span class="spd-tag">空闲</span><span title="${esc('上次请求：' + new Date(l.at).toLocaleTimeString())}">上次 生成 <b>${f(l.genTps)}</b> t/s（${l.genTokens} token）· 提示 ${f(l.promptTps)} t/s（${l.promptTokens} token）</span>`;
+}
+// pollSpeed 有实例运行时每秒刷新速度（只更新速度行，不重绘卡片）
+async function pollSpeed() {
+  const alive = state.instances.some(i => ALIVE.includes(i.status));
+  if (alive && !document.hidden) {
+    try {
+      for (const i of await api('/api/instances')) {
+        const cur = state.instances.find(x => x.id === i.id);
+        if (cur) cur.speed = i.speed;
+        const el = document.querySelector(`[data-speed="${i.id}"]`);
+        if (el) el.innerHTML = speedHTML(i.speed);
+      }
+    } catch (e) { }
+  }
+  setTimeout(pollSpeed, 1000);
+}
+
+// accessHTML 显示接入 AI 工具所需的信息：接口地址（Base URL）、模型名（-a 别名）、API Key，均可复制
+function accessHTML(i) {
+  const base = instLink(i) + '/v1';
+  const alias = instArg(i, '-a', '--alias') || i.modelName;
+  const key = instArg(i, '--api-key');
+  const row = (label, val, show, tip) => `<div class="acc-row"><span class="acc-k">${label}</span>` +
+    `<code class="acc-v" title="${esc(tip || val)}">${esc(show ?? val)}</code>` +
+    (val ? `<button type="button" class="acc-copy" data-copytext="${esc(val)}" title="复制">复制</button>` : '') + '</div>';
+  return `<div class="acc">
+      ${row('接口地址', base, null, 'OpenAI 兼容接口（Base URL），填到 AI 工具的“API 地址”')}
+      ${row('模型名', alias, null, '填到 AI 工具的“模型名称”；可在模型参数「模型别名 -a」中修改')}
+      ${key ? row('API Key', key, '••••••' + key.slice(-4), '已在参数中设置 --api-key') : row('API Key', '', '未设置（工具要求必填时随便填一个）')}
+      <div class="small muted"><a href="${instLink(i)}" target="_blank" rel="noopener">打开内置聊天页面</a></div>
+    </div>`;
 }
 function updateInstanceMem() {
   const s = state.stats;
@@ -830,6 +1096,8 @@ function updateInstanceMem() {
   });
 }
 $('#instList').onclick = async e => {
+  const cp = e.target.closest('[data-copytext]');
+  if (cp) return copyText(cp.dataset.copytext);
   const card = e.target.closest('.inst');
   if (!card) return;
   const id = card.dataset.id;
@@ -874,11 +1142,12 @@ function connectLogs(force) {
   const view = $('#logView');
   view.textContent = '';
   lineCount = 0;
+  diagReset();
   $('#logTitle').textContent = inst ? '日志：' + inst.modelName : '日志';
   if (!inst) return;
   const es = new EventSource(`/api/instances/${inst.id}/logs`);
   es.onmessage = ev => appendLogs(JSON.parse(ev.data));
-  es.onopen = () => { view.textContent = ''; lineCount = 0; }; // 重连时服务端会重发历史
+  es.onopen = () => { view.textContent = ''; lineCount = 0; diagReset(); }; // 重连时服务端会重发历史
   state.es = es;
 }
 function lineClass(t) {
@@ -894,6 +1163,7 @@ function appendLogs(lines) {
   if (lines.length > max) lines = lines.slice(-max);
   const frag = document.createDocumentFragment();
   for (const l of lines) {
+    diagLine(l.t);
     const div = document.createElement('div');
     const c = lineClass(l.t);
     if (c) div.className = c;
@@ -908,6 +1178,214 @@ function appendLogs(lines) {
 }
 $('#btnClearLog').onclick = () => { $('#logView').textContent = ''; lineCount = 0; };
 $('#wrapLog').onchange = e => $('#logView').classList.toggle('wrap', e.target.checked);
+
+// ---------- 日志诊断 ----------
+// 识别日志中的常见错误/警告（上下文不足、显存不足、-fit 无效、参数不支持等），结合模型结构（KV 估算）
+// 与当前显存/内存余量给出原因和建议值，可一键写入模型参数并重启。只在前端处理当前查看的实例日志。
+const diag = { hints: new Map(), timer: null, dismissed: new Set() };
+const GiB = 1073741824, MiB = 1048576;
+function diagReset() { diag.hints.clear(); renderDiag(); }
+function instArg(inst, ...flags) {
+  const a = inst?.args || [];
+  for (let i = a.length - 2; i >= 0; i--) if (flags.includes(a[i])) return a[i + 1];
+  return '';
+}
+const LOG_RULES = [
+  { kind: 'ctx', re: /request \((\d+) tokens\) exceeds the available context size \((\d+) tokens\)/,
+    take: (m, h) => ({ need: Math.max(+m[1], h?.need || 0), cur: +m[2] }) },
+  { kind: 'oom', re: /out of memory|cudaMalloc failed|failed to allocate .*buffer|unable to allocate|ErrorOutOfDeviceMemory|not enough memory/i, take: () => ({}) },
+  { kind: 'gpucrash', re: /CUDA error: (.+)|ErrorDeviceLost|vk::DeviceLostError|unspecified launch failure|failed to launch on the GPU/i,
+    take: (m, h) => ({ msg: h?.msg || (m[1] || m[0]).trim() }) },
+  { kind: 'fit', re: /failed to fit params.*n_gpu_layers already set by user/, take: () => ({}) },
+  { kind: 'arg', re: /(?:invalid|unknown) argument:?\s+(\S+)|unrecognized (?:argument|option)\s+'?([^\s']+)/i, take: m => ({ arg: m[1] || m[2] }) },
+  { kind: 'train', re: /n_ctx_seq \((\d+)\) > n_ctx_train \((\d+)\)/, take: m => ({ ctx: +m[1], train: +m[2] }) },
+  { kind: 'imgmin', re: /require at minimum (\d+) image tokens/, take: m => ({ n: +m[1] }) },
+];
+function diagLine(t) {
+  for (const r of LOG_RULES) {
+    const m = t.match(r.re);
+    if (!m) continue;
+    const old = diag.hints.get(r.kind);
+    diag.hints.set(r.kind, { ...old, ...r.take(m, old), count: (old?.count || 0) + 1 });
+    clearTimeout(diag.timer);
+    diag.timer = setTimeout(renderDiag, 300);
+  }
+}
+
+// ctxStep 返回不小于 n 的常用上下文长度
+function ctxStep(n) {
+  for (const c of [8192, 12288, 16384, 24576, 32768, 40960, 49152, 65536, 81920, 98304, 131072, 196608, 262144]) if (c >= n) return c;
+  return Math.ceil(n / 65536) * 65536;
+}
+// memRoom 返回当前可用显存/内存（显存为全部显卡剩余之和；无监控数据时为 null）
+function memRoom() {
+  const s = state.stats || {};
+  const gpus = (s.gpus || []).filter(g => g.memTotal);
+  return {
+    vram: gpus.length ? gpus.reduce((n, g) => n + g.memTotal - g.memUsed, 0) : null,
+    ram: s.memTotal ? s.memTotal - s.memUsed : null,
+  };
+}
+
+// buildHint 生成某类诊断的展示内容：{level, title, html, acts:[{text, patch | fn}]}
+async function buildHint(kind, h, inst) {
+  const g = state.groups.find(x => x.id === inst.id);
+  const arch = await loadArch(inst.id, inst.modelPath).then(d => d.arch).catch(() => null);
+  const room = memRoom();
+  const ctk = instArg(inst, '-ctk', '--cache-type-k') || 'f16', ctv = instArg(inst, '-ctv', '--cache-type-v') || 'f16';
+  const kv = (c, k = ctk, v = ctv) => arch ? (arch.kPerToken * CT_BYTES[k] + arch.vPerToken * CT_BYTES[v]) / 2 * c : null;
+  const onGPU = inst.mode !== 'cpu' && !inst.args.includes('-nkvo');
+  const free = onGPU ? room.vram : room.ram, where = onGPU ? '显存' : '内存';
+  const reserve = onGPU ? 300 * MiB : GiB;
+  if (kind === 'ctx') {
+    const np = Math.max(parseInt(instArg(inst, '-np', '--parallel'), 10) || 1, 1);
+    const curTotal = parseInt(instArg(inst, '-c', '--ctx-size'), 10) || h.cur * np;
+    // 请求长度 + 约 20% 留给回复，再取整到常用值
+    const slot = ctxStep(Math.ceil(h.need * 1.2));
+    const want = slot * np;
+    const lines = [`一次请求有 <b>${h.need}</b> token，超过了每个槽位的上下文 <b>${h.cur}</b>` +
+      (np > 1 ? `（-c ${curTotal} ÷ 并发槽 ${np}）` : '') + '。输入加回复都要放进上下文，建议至少 ' +
+      `<b>${slot}</b>` + (np > 1 ? `（-c ${want}，或把并发槽数改为 1）` : '') + '。'];
+    const acts = [];
+    if (arch?.ctxTrain && slot > arch.ctxTrain) lines.push(`⚠ 已超过模型训练长度 ${arch.ctxTrain}，加大上下文效果会变差，建议在客户端减少历史消息或附件。`);
+    if (arch) {
+      const add = kv(want) - kv(curTotal), add8 = kv(want, 'q8_0', 'q8_0') - kv(curTotal);
+      const fits = b => free == null ? null : b <= free - reserve;
+      lines.push(`KV 缓存：当前 ${fmtBytes(kv(curTotal))}（${ctk === ctv ? ctk : ctk + '/' + ctv}）→ ${want} 时 ${fmtBytes(kv(want))}，增加 ${fmtBytes(Math.max(add, 0))}；` +
+        `改用 q8_0 为 ${fmtBytes(kv(want, 'q8_0', 'q8_0'))}。` + (free != null ? `当前${where}剩余约 ${fmtBytes(free)}。` : `（未取得${where}余量，请自行确认）`));
+      if (fits(add) !== false) acts.push({ text: `上下文改为 ${want}`, primary: true, patch: { ctxSize: want } });
+      if (ctk !== 'q8_0' && fits(add8) !== false) acts.push({ text: `上下文 ${want} + KV q8_0`, primary: fits(add) === false, patch: { ctxSize: want, cacheTypeK: 'q8_0', cacheTypeV: 'q8_0' } });
+      if (fits(add8) === false) {
+        lines.push(`${where}放不下更大的 KV 缓存。可选：KV 缓存改放内存（-nkvo，会变慢）` +
+          (room.ram != null ? `，内存剩余约 ${fmtBytes(room.ram)}` : '') + '；或用「推荐配置」重新计算 GPU 层数。');
+        if (onGPU && (room.ram == null || kv(want, 'q8_0', 'q8_0') < room.ram - GiB))
+          acts.push({ text: `上下文 ${want} + KV q8_0 放内存`, patch: { ctxSize: want, cacheTypeK: 'q8_0', cacheTypeV: 'q8_0', kvOffload: false } });
+      }
+    } else acts.push({ text: `上下文改为 ${want}`, primary: true, patch: { ctxSize: want } });
+    const img = instArg(inst, '--image-max-tokens');
+    if (inst.vision) lines.push(img ? `单张图片已限制为最多 ${img} token，超出部分主要来自文字（历史消息、文件、工具定义）。`
+      : '视觉模型的大图可能单张上万 token，可在参数中设置「图片最多 token」（如 1024~2048）。');
+    lines.push('也可以在客户端限制携带的历史消息条数，减少单次请求长度。');
+    return { level: 'e', title: `上下文不足：请求 ${h.need} token > 上下文 ${h.cur}`, html: lines.join('<br>'), acts };
+  }
+  if (kind === 'oom') {
+    const c = parseInt(instArg(inst, '-c', '--ctx-size'), 10) || 0;
+    const lines = [`启动或运行时${where}不足。`];
+    const acts = [];
+    if (arch && c) lines.push(`当前上下文 ${c} 的 KV 缓存约 ${fmtBytes(kv(c))}，改用 q8_0 约 ${fmtBytes(kv(c, 'q8_0', 'q8_0'))}。`);
+    if (ctk !== 'q8_0') acts.push({ text: 'KV 缓存改为 q8_0', primary: true, patch: { cacheTypeK: 'q8_0', cacheTypeV: 'q8_0' } });
+    if (c > 8192) acts.push({ text: `上下文减半为 ${Math.max(4096, c / 2)}`, patch: { ctxSize: Math.max(4096, c / 2) } });
+    if (onGPU && instArg(inst, '-ngl', '--n-gpu-layers') !== 'auto') acts.push({ text: 'GPU 层数改为 auto（自动适配）', patch: { nGpuLayers: 'auto', fit: 'on' } });
+    lines.push('也可以打开「推荐配置」按硬件重新计算 GPU 层数、MoE 专家放置与上下文。');
+    if (g) acts.push({ text: '打开推荐配置', fn: () => openRec(g, inst.modelPath) });
+    return { level: 'e', title: '显存/内存不足', html: lines.join('<br>'), acts };
+  }
+  if (kind === 'gpucrash') {
+    const acts = [], lines = [`显卡计算出错：<code>${esc(h.msg)}</code>，进程通常随即崩溃（Windows 退出码 0xc0000409）。`];
+    const imgMin = +instArg(inst, '--image-min-tokens') || 0, imgMax = +instArg(inst, '--image-max-tokens') || 0;
+    if (inst.vision) {
+      lines.push('启用了视觉且发生在处理请求时，多半是视觉编码大图时显存/计算资源不足' +
+        (imgMin ? `（「图片最少 token」${imgMin} 会把小图也放大）` : '') + '。');
+      if (imgMin || !imgMax || imgMax > 1024)
+        acts.push({ text: '图片最多 1024、取消最少限制', primary: true, patch: { imageMaxTokens: 1024, imageMinTokens: undefined } });
+      if (!inst.args.includes('--no-mmproj-offload'))
+        acts.push({ text: '视觉编码改用 CPU', primary: !acts.length, patch: { mmprojOffload: false } });
+    }
+    const ub = parseInt(instArg(inst, '-ub', '--ubatch-size'), 10) || 512;
+    if (ub > 256) acts.push({ text: '物理批大小改为 256', primary: !acts.length, patch: { ubatchSize: 256 } });
+    lines.push('其它可能：显存余量太小（可降低上下文或 GPU 层数，留出 0.5~1GB）；显卡驱动或 llama.cpp 版本问题（建议更新）；' +
+      'Windows 下单次计算超过约 2 秒触发驱动超时重置（TDR），笔记本小显存显卡较常见，减小图片和批大小可缓解。');
+    return { level: 'e', title: '显卡计算出错导致崩溃', html: lines.join('<br>'), acts };
+  }
+  if (kind === 'fit') return {
+    level: 'w', title: '-fit 未生效：GPU 层数已手动指定',
+    html: `已指定 -ngl ${esc(instArg(inst, '-ngl', '--n-gpu-layers'))}，自动适配显存（-fit，新版默认开启）放弃调整，按指定参数运行。不影响使用；要消除警告可关闭 -fit，或把 GPU 层数改为 auto 让它自动计算。`,
+    acts: [{ text: '关闭自动适配（-fit off）', primary: true, patch: { fit: 'off' } }, { text: 'GPU 层数改为 auto', patch: { nGpuLayers: 'auto' } }],
+  };
+  if (kind === 'arg') return {
+    level: 'e', title: `当前 llama.cpp 不支持参数 ${h.arg}`,
+    html: `程序版本较旧，不认识 <code>${esc(h.arg)}</code>。可在「全局设置 → llama.cpp 更新」升级，或在模型参数 / 全局参数 / 附加参数中去掉该项。`,
+    acts: [{ text: '检查更新', primary: true, fn: () => { switchTab('settings'); checkUpdate(true); $('#updTargets')?.scrollIntoView({ block: 'center' }); } }],
+  };
+  if (kind === 'train') return {
+    level: 'w', title: `上下文 ${h.ctx} 超过模型训练长度 ${h.train}`,
+    html: `超出训练长度的部分模型可能理解变差、胡言乱语。除非模型说明支持扩展（如 YaRN），建议上下文不超过 ${h.train}。`,
+    acts: [{ text: `上下文改为 ${h.train}`, primary: true, patch: { ctxSize: h.train } }],
+  };
+  if (kind === 'imgmin') return instArg(inst, '--image-min-tokens') ? null : {
+    level: 'i', title: `视觉模型建议图片至少 ${h.n} token`,
+    html: `需要定位物体（grounding，输出坐标框）时，图片 token 少于 ${h.n} 会影响准确度；只做看图描述、OCR 可忽略。每张图会多占上下文。`,
+    acts: [{ text: `图片最少 token 设为 ${h.n}`, patch: { imageMinTokens: h.n, ...(+instArg(inst, '--image-max-tokens') < h.n && instArg(inst, '--image-max-tokens') ? { imageMaxTokens: h.n } : {}) } }],
+  };
+  return null;
+}
+
+let diagSeq = 0;
+async function renderDiag() {
+  const box = $('#logHints');
+  const inst = state.instances.find(i => i.id === state.selected);
+  const key = inst ? inst.id + '@' + inst.startedAt : '';
+  const kinds = [...diag.hints.keys()].filter(k => !diag.dismissed.has(key + k));
+  if (!inst || !kinds.length) { box.hidden = true; box.innerHTML = ''; return; }
+  const my = ++diagSeq;
+  const LV = { e: 0, w: 1, i: 2 };
+  const items = (await Promise.all(kinds.map(async k => [k, await buildHint(k, diag.hints.get(k), inst)])))
+    .filter(x => x[1]).sort((a, b) => LV[a[1].level] - LV[b[1].level]); // 错误在前
+  if (my !== diagSeq) return;
+  box.hidden = !items.length;
+  const ICON = { e: '⛔', w: '⚠️', i: '💡' };
+  box.innerHTML = items.map(([k, h], i) => `<div class="hint ${h.level}" data-k="${k}">
+      <div class="hint-head">${ICON[h.level]} <b>${esc(h.title)}</b>${diag.hints.get(k).count > 1 ? `<span class="muted small">×${diag.hints.get(k).count}</span>` : ''}
+        <button type="button" class="hint-x" data-dismiss="${k}" title="忽略">×</button></div>
+      <div class="hint-body">${h.html}</div>
+      ${h.acts.length ? `<div class="hint-acts">${h.acts.map((a, j) => `<button type="button" class="${a.primary ? 'primary' : ''}" data-hint="${i}:${j}"
+        title="${a.patch ? esc('写入模型参数：' + Object.entries(a.patch).map(([pk, pv]) => (FIELD_LABEL[pk] || pk) + (pv === undefined ? '（清除，来自全局参数时一并移除）' : ' = ' + pv)).join('，')) : ''}">${esc(a.text)}</button>`).join('')}
+        <span class="muted small">写入「${esc(inst.groupName)}」的模型参数并重启</span></div>` : ''}
+    </div>`).join('');
+  box.onclick = async e => {
+    const x = e.target.closest('[data-dismiss]');
+    if (x) { diag.dismissed.add(key + x.dataset.dismiss); renderDiag(); return; }
+    const b = e.target.closest('[data-hint]');
+    if (!b) return;
+    const [i, j] = b.dataset.hint.split(':').map(Number);
+    const act = items[i][1].acts[j];
+    if (act.fn) return act.fn();
+    b.disabled = true;
+    try { await applyHintPatch(inst, act.patch); } catch (err) { toast(err.message, true); }
+    b.disabled = false;
+  };
+}
+
+// applyHintPatch 合并写入模型参数，运行中的实例先停止再以原版本重新启动
+// 要清除的参数（值为 undefined）若来自全局参数，同时从全局参数中移除，否则模型参数留空仍会继承
+async function applyHintPatch(inst, patch) {
+  const d = await api(`/api/groups/${inst.id}/params`);
+  await api(`/api/groups/${inst.id}/params`, { method: 'PUT', body: { ...(d.params || {}), ...patch } });
+  const clear = Object.keys(patch).filter(k => patch[k] === undefined);
+  const c = clear.length ? (await api('/api/config')).config : null;
+  const fromGlobal = clear.filter(k => c?.global?.[k] !== undefined);
+  if (fromGlobal.length) {
+    fromGlobal.forEach(k => delete c.global[k]);
+    await api('/api/config', { method: 'PUT', body: c });
+    await loadConfig();
+    toast('已同时从全局参数中移除：' + fromGlobal.map(k => FIELD_LABEL[k] || k).join('、'));
+  }
+  if (ALIVE.includes(inst.status)) {
+    toast('已写入模型参数，正在重启…');
+    await api(`/api/instances/${inst.id}/stop`, { method: 'POST' });
+    for (let t = 0; t < 40; t++) {
+      await new Promise(r => setTimeout(r, 500));
+      const cur = (await api('/api/instances')).find(i => i.id === inst.id);
+      if (!cur || !ALIVE.includes(cur.status)) break;
+    }
+  }
+  await api(`/api/groups/${inst.id}/start`, { method: 'POST', body: { variant: inst.modelPath } });
+  toast('已按新参数启动：' + inst.groupName);
+  state.selected = inst.id;
+  await loadInstances();
+  connectLogs(true);
+  loadModels();
+}
 
 // ---------- 设置 ----------
 function renderDirs(dirs) {
@@ -965,6 +1443,7 @@ async function loadConfig() {
   f.serverPathCpu.value = d.config.serverPathCpu || '';
   renderDirs(d.config.modelDirs || []);
   f.allowMulti.checked = !!d.config.allowMulti;
+  f.liveSpeed.checked = !d.config.noLiveSpeed;
   f.maxLogLines.value = d.config.maxLogLines;
   f.basePort.value = d.config.basePort;
   f.hfEndpoint.value = d.config.hfEndpoint || '';
@@ -974,6 +1453,7 @@ async function loadConfig() {
   f.githubMirror.value = d.config.githubMirror || '';
   f.autoUpdate.checked = !!d.config.autoUpdate;
   renderFields($('#globalParams'), d.config.global || {}, d.defaults, false);
+  setupGlobalKV();
 }
 function probeHTML(s) {
   if (!s) return '';
@@ -996,6 +1476,7 @@ $('#btnProbe').onclick = async () => {
     await saveSettings(true);
     await probeServer(true);
     renderFields($('#globalParams'), state.config.global || {}, state.defaults, false);
+    setupGlobalKV();
   } catch (e) { toast(e.message, true); }
 };
 async function saveSettings(silent) {
@@ -1005,6 +1486,7 @@ async function saveSettings(silent) {
     serverPathCpu: f.serverPathCpu.value.trim(),
     modelDirs: currentDirs(),
     allowMulti: f.allowMulti.checked,
+    noLiveSpeed: !f.liveSpeed.checked,
     maxLogLines: parseInt(f.maxLogLines.value, 10) || 1000,
     basePort: parseInt(f.basePort.value, 10) || 8080,
     hfEndpoint: f.hfEndpoint.value.trim(),
@@ -1525,4 +2007,5 @@ document.querySelector('.tabs [data-tab=system]').addEventListener('click', () =
   refreshStats();
   setInterval(refreshStats, 2000);
   setInterval(loadInstances, 3000);
+  pollSpeed();
 })();

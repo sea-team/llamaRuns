@@ -515,7 +515,7 @@ func (a *App) handleRecommend(w http.ResponseWriter, r *http.Request, g Group) {
 			model = v
 		}
 	}
-	arch, err := withTimeout(30*time.Second, func() (*ModelArch, error) { return LoadModelArch(model) })
+	arch, err := withTimeout(30*time.Second, func() (*ModelArch, error) { return CachedModelArch(model) })
 	if err != nil {
 		writeErr(w, 400, "读取模型文件头失败："+err.Error())
 		return

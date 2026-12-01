@@ -52,6 +52,10 @@ type Params struct {
 	Reasoning       *string `json:"reasoning,omitempty"`       // -rea on/off/auto
 	ReasoningBudget *int    `json:"reasoningBudget,omitempty"` // --reasoning-budget
 	ChatTplKwargs   *string `json:"chatTemplateKwargs,omitempty"`
+	// 视觉（仅启用 --mmproj 时传递）
+	ImageMinTokens *int  `json:"imageMinTokens,omitempty"` // --image-min-tokens
+	ImageMaxTokens *int  `json:"imageMaxTokens,omitempty"` // --image-max-tokens
+	MmprojOffload  *bool `json:"mmprojOffload,omitempty"`  // false 时 --no-mmproj-offload（视觉编码在 CPU 上运行）
 	// 服务
 	Host    *string `json:"host,omitempty"`    // --host
 	Port    *int    `json:"port,omitempty"`    // --port，0 表示自动分配
@@ -85,6 +89,7 @@ type Config struct {
 	LastRun         map[string]LastRun `json:"lastRun"`
 	ModelDirs       []string           `json:"modelDirs"`
 	AllowMulti      bool               `json:"allowMulti"`  // 是否允许同时运行多个模型
+	NoLiveSpeed     bool               `json:"noLiveSpeed"` // 不查询 /slots（生成中不显示实时速度）
 	MaxLogLines     int                `json:"maxLogLines"` // 每个实例保留/展示的日志行数
 	BasePort        int                `json:"basePort"`    // 自动分配端口的起始值
 	HFEndpoint      string             `json:"hfEndpoint"`  // 可改为 https://hf-mirror.com

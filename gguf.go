@@ -13,6 +13,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 )
 
 // GGUF 文件头解析：只读取元数据与张量信息（不读取权重），用于估算显存/内存占用。
@@ -254,6 +255,8 @@ type ModelArch struct {
 	ExpertsOn int    `json:"expertsUsed"` // 每个 token 激活的专家数
 	SWA       int    `json:"swa"`         // 滑动窗口大小（0 表示无）
 	KVPerTok  int64  `json:"kvPerToken"`  // 每个 token 的 KV 缓存字节（f16，全部层）
+	KPerTok   int64  `json:"kPerToken"`   // 其中 K 部分
+	VPerTok   int64  `json:"vPerToken"`   // 其中 V 部分（MLA 为 0）
 	KVLayers  int    `json:"kvLayers"`    // 需要 KV 缓存的层数
 	MLA       bool   `json:"mla"`
 
@@ -335,19 +338,22 @@ func LoadModelArch(m Model) (*ModelArch, error) {
 	if rank := get("attention.kv_lora_rank"); rank > 0 {
 		// MLA（DeepSeek 等）：缓存压缩后的潜在向量与 RoPE 部分
 		a.MLA = true
-		a.KVPerTok = int64(a.Layers) * (rank + get("rope.dimension_count")) * 2
+		a.KPerTok = int64(a.Layers) * (rank + get("rope.dimension_count")) * 2
 		a.KVLayers = a.Layers
 	} else if kvLayers != nil {
 		for _, n := range kvLayers {
 			if n > 0 {
-				a.KVPerTok += n * (kLen + vLen) * 2
+				a.KPerTok += n * kLen * 2
+				a.VPerTok += n * vLen * 2
 				a.KVLayers++
 			}
 		}
 	} else {
-		a.KVPerTok = int64(a.Layers) * nKV * (kLen + vLen) * 2
+		a.KPerTok = int64(a.Layers) * nKV * kLen * 2
+		a.VPerTok = int64(a.Layers) * nKV * vLen * 2
 		a.KVLayers = a.Layers
 	}
+	a.KVPerTok = a.KPerTok + a.VPerTok
 
 	a.LayerSize = make([]int64, a.Layers)
 	a.LayerExps = make([]int64, a.Layers)
@@ -383,4 +389,24 @@ func LoadModelArch(m Model) (*ModelArch, error) {
 		a.Output += a.TokEmbd
 	}
 	return a, nil
+}
+
+// archCache 缓存模型结构（键为首个文件路径 + 大小 + 修改时间），避免每次估算都重读文件头（网络盘上较慢）。
+var archCache sync.Map
+
+// CachedModelArch 同 LoadModelArch，文件未变化时直接返回缓存结果。
+func CachedModelArch(m Model) (*ModelArch, error) {
+	st, err := os.Stat(m.Path)
+	if err != nil {
+		return nil, err
+	}
+	key := fmt.Sprintf("%s|%d|%d", m.Path, st.Size(), st.ModTime().UnixNano())
+	if v, ok := archCache.Load(key); ok {
+		return v.(*ModelArch), nil
+	}
+	a, err := LoadModelArch(m)
+	if err == nil {
+		archCache.Store(key, a)
+	}
+	return a, err
 }

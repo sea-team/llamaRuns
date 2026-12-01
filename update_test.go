@@ -3,11 +3,20 @@ package main
 import (
 	"archive/tar"
 	"archive/zip"
+	"bytes"
 	"compress/gzip"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"runtime"
+	"sync"
 	"testing"
+	"time"
 )
 
 // 资产名取自 llama.cpp b12603 发布
@@ -191,5 +200,98 @@ func TestProxyFor(t *testing.T) {
 	c.ProxyAll = true
 	if proxyFor(c, netGitHub) != "socks5://g:2" || proxyFor(c, netMS) != "http://p:1" {
 		t.Error("GitHub 代理")
+	}
+}
+
+// TestDownloadResume 覆盖断点续传（会经 autoProxy 调用 http.ProxyFromEnvironment，其环境变量只读取一次，
+// 因此放在 update_test.go 中，排在 sysproxy_test.go 的 TestAutoProxyEnvFirst 之后运行）：有效 .part 续传、元数据不符从头下载、服务器不支持 Range、校验失败丢弃、中途断开自动重试续传。
+func TestDownloadResume(t *testing.T) {
+	data := bytes.Repeat([]byte("llama.cpp-0123456789"), 50000) // 1 MB
+	sum := sha256.Sum256(data)
+	as := ReleaseAsset{Name: "pkg.zip", Size: int64(len(data)), Digest: "sha256:" + hex.EncodeToString(sum[:])}
+
+	var mu sync.Mutex
+	var ranges []string
+	noRange, cutOnce := false, false
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		ranges = append(ranges, r.Header.Get("Range"))
+		nr, cut := noRange, cutOnce
+		cutOnce = false
+		mu.Unlock()
+		if cut { // 只发一半后断开连接
+			w.Header().Set("Content-Length", "1000000")
+			w.WriteHeader(200)
+			w.Write(data[:400000])
+			w.(http.Flusher).Flush()
+			conn, _, _ := w.(http.Hijacker).Hijack()
+			conn.Close()
+			return
+		}
+		if nr {
+			r.Header.Del("Range")
+		}
+		http.ServeContent(w, r, as.Name, time.Time{}, bytes.NewReader(data))
+	}))
+	defer srv.Close()
+	as.URL = srv.URL + "/pkg.zip"
+
+	dir := t.TempDir()
+	cfg, err := LoadConfig(filepath.Join(dir, "config.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := &App{cfg: cfg, info: &InfoFetcher{cfg: cfg}, upd: &Updater{}}
+	dst := filepath.Join(dir, as.Name)
+	run := func(name string, prep func(), wantRange string) {
+		t.Helper()
+		os.Remove(dst)
+		mu.Lock()
+		ranges = nil
+		mu.Unlock()
+		a.upd.task.Done = 0
+		prep()
+		if err := a.downloadFrom(context.Background(), as, dst, as.URL); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		got, _ := os.ReadFile(dst)
+		if !bytes.Equal(got, data) {
+			t.Fatalf("%s: 内容不一致", name)
+		}
+		if a.upd.task.Done != as.Size {
+			t.Errorf("%s: 进度 %d != %d", name, a.upd.task.Done, as.Size)
+		}
+		mu.Lock()
+		last := ranges[len(ranges)-1]
+		mu.Unlock()
+		if last != wantRange {
+			t.Errorf("%s: Range=%q，期望 %q（全部请求 %q）", name, last, wantRange, ranges)
+		}
+		if _, err := os.Stat(dst + ".part"); err == nil {
+			t.Errorf("%s: .part 未清理", name)
+		}
+	}
+	writePart := func(n int, meta string) {
+		os.WriteFile(dst+".part", data[:n], 0o644)
+		os.WriteFile(dst+".part.meta", []byte(meta), 0o644)
+	}
+
+	run("续传", func() { writePart(300000, partMeta(as)) }, "bytes=300000-")
+	run("元数据不符", func() { writePart(300000, "other|1|x") }, "")
+	run("不支持 Range", func() { writePart(300000, partMeta(as)); noRange = true }, "bytes=300000-")
+	noRange = false
+	run("中断后重试续传", func() { os.Remove(dst + ".part"); cutOnce = true }, "bytes=400000-")
+
+	// 已下载部分内容被篡改：sha256 不符，丢弃且不重试
+	os.Remove(dst)
+	bad := append([]byte{}, data[:300000]...)
+	bad[10] ^= 1
+	os.WriteFile(dst+".part", bad, 0o644)
+	os.WriteFile(dst+".part.meta", []byte(partMeta(as)), 0o644)
+	if err := a.downloadFrom(context.Background(), as, dst, as.URL); !errors.Is(err, errVerify) {
+		t.Fatalf("篡改：期望校验失败，得到 %v", err)
+	}
+	if _, err := os.Stat(dst + ".part"); err == nil {
+		t.Error("校验失败后 .part 应被删除")
 	}
 }

@@ -98,7 +98,7 @@ func TestLoadModelArch(t *testing.T) {
 	if a.Layers != 4 || a.CtxTrain != 40960 || a.Vocab != 3 || a.Experts != 8 || a.ExpertsOn != 2 {
 		t.Fatalf("元数据错误：%+v", a)
 	}
-	if a.KVLayers != 3 || a.KVPerTok != 3*2*(16+16)*2 {
+	if a.KVLayers != 3 || a.KVPerTok != 3*2*(16+16)*2 || a.KPerTok != a.VPerTok {
 		t.Fatalf("KV 估算错误：layers=%d perTok=%d", a.KVLayers, a.KVPerTok)
 	}
 	if a.TokEmbd != 1000 || a.ExpsTotal != 12000 || a.LayerSize[0] != 3200 || a.LayerExps[3] != 3000 || a.Tied {
